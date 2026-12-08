@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 
-from dobot_nexus.core.config import resolve_autocast
+from dobot_nexus.core.config import resolve_autocast, resolve_training_runtime
+from dobot_nexus.modules.rtc import TrainRTCConfig
 
 _DEFAULT_CAMERAS = {
     "base": "base_0_rgb",
@@ -71,6 +72,12 @@ class Pi0Config:
     action_expert_variant: str = "gemma_300m"
     discrete_state_input: bool = False
     autocast: str = "auto"
+    rtc: TrainRTCConfig = field(default_factory=TrainRTCConfig)
+
+    torch_compile_mode: str = "max-autotune-no-cudagraphs"
+    torch_compile_preserve_precision: bool = True
+    cuda_graph: bool = False
+    cuda_graph_max_entries: int = 2
 
     @classmethod
     def from_config(cls, config, *, mode: str) -> Pi0Config:
@@ -90,14 +97,16 @@ class Pi0Config:
         if len(image_size) != 2:
             raise ValueError(f"Pi0 model.image_size must contain two values, got {image_size}.")
         legacy_backend = model.get("backend", {})
+        runtime = config.get("runtime", {})
         compute_precision = str(
-            model.get("precision", config.get("runtime", {}).get("precision", "bf16"))
+            model.get("precision", runtime.get("precision", "bf16"))
         )
         parameter_precision = str(
             model.get("parameter_precision", "fp32")
             if mode == "train"
             else model.get("inference_parameter_precision", compute_precision)
         )
+        rtc_cfg = TrainRTCConfig.from_mapping(model.get("rtc"))
         result = cls(
             checkpoint=checkpoint,
             max_token_len=model.get("max_token_len", cls.max_token_len),
@@ -114,7 +123,12 @@ class Pi0Config:
             ),
             camera_mapping=camera_mapping,
             image_size=(image_size[0], image_size[1]),
-            torch_compile=bool(config.get("runtime", {}).get("compile", False)),
+            torch_compile=bool(runtime.get("compile", False)),
+            torch_compile_mode=runtime.get("compile_mode", cls.torch_compile_mode),
+            torch_compile_preserve_precision=bool(runtime.get("compile_preserve_precision", True)),
+            cuda_graph=bool(runtime.get("cuda_graph", False)),
+            cuda_graph_max_entries=int(runtime.get("cuda_graph_max_entries", 2)),
+            rtc=rtc_cfg,
         )
         result.validate()
         if (mode == "infer" and result.torch_dtype == torch.float32
@@ -129,13 +143,25 @@ class Pi0Config:
                     "The aligned Pi0 operator requires model.parameter_precision='fp32' "
                     "during training."
                 )
-            runtime_precision = str(config.get("runtime", {}).get("precision", compute_precision))
+            runtime_precision = str(runtime.get("precision", compute_precision))
             runtime_dtype = _torch_dtype(runtime_precision, field="runtime precision")
             if runtime_dtype != result.torch_dtype:
                 raise ValueError(
                     "Pi0 model.precision and runtime.precision must select the same compute "
                     f"dtype during training, got {compute_precision!r} and {runtime_precision!r}."
                 )
+            fsdp = config.get("runtime", {}).get("fsdp", {})
+            enabled = fsdp.get("enabled", False)
+            if enabled == "auto":
+                enabled = resolve_training_runtime(config).fsdp.enabled
+            if enabled is True:
+                param_precision = str(fsdp.get("param_dtype", "bf16"))
+                param_dtype = _torch_dtype(param_precision, field="runtime.fsdp.param_dtype")
+                if param_dtype != result.torch_dtype:
+                    raise ValueError(
+                        "runtime.fsdp.param_dtype and model.precision must match during training, "
+                        f"got {param_precision!r} and {compute_precision!r}."
+                    )
         return result
 
     @property
@@ -177,11 +203,16 @@ class Pi0Config:
         }
 
     def validate(self) -> None:
+        if self.cuda_graph_max_entries <= 0:
+            raise ValueError("Pi0 cuda_graph_max_entries must be positive.")
+        if self.torch_compile_mode not in {"default", "max-autotune-no-cudagraphs"}:
+            raise ValueError("Pi0 compile_mode must disable compiler-owned CUDA Graphs.")
         _ = self.torch_dtype
         _ = self.parameter_torch_dtype
         _positive_token_limit(self.max_token_len)
         if self.state_dim <= 0 or self.action_dim <= 0 or self.action_horizon <= 0:
             raise ValueError("Pi0 state/action dimensions and horizon must be positive.")
+        self.rtc.validate_horizon(self.action_horizon)
         if self.model_action_dim < max(self.state_dim, self.action_dim):
             raise ValueError("Pi0 public dimensions cannot exceed the 32-D operator boundary.")
         if self.num_steps <= 0:

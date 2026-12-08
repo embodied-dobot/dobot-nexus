@@ -201,6 +201,17 @@ class Pi05DirectCoreTest(unittest.TestCase):
         self.assertNotIn("jax_export_base_checkpoint", config.model)
         self.assertFalse(hasattr(parsed, "jax_export_base_checkpoint"))
 
+    def test_camera_mapping_allows_unique_subsets_of_core_slots(self) -> None:
+        config = load_config(ROOT / "examples/configs/train/pi05.yaml", expected_task="train")
+        config.model.io = Config({"cameras": {"base": "base_0_rgb", "hand": "left_wrist_0_rgb"}})
+        parsed = Pi05Config.from_config(config, mode="train")
+        self.assertEqual(parsed.camera_names, ("base", "hand"))
+        for cameras in ({}, {"base": "invalid"}, {"a": "base_0_rgb", "b": "base_0_rgb"}):
+            with self.subTest(cameras=cameras):
+                config.model.io.cameras = cameras
+                with self.assertRaises(ValueError):
+                    Pi05Config.from_config(config, mode="train")
+
     def test_production_rejects_reference_backends_before_loading_weights(self) -> None:
         for mode in ("train", "infer"):
             for backend in ("jax", "tensorflow"):
@@ -443,6 +454,28 @@ class Pi05DirectCoreTest(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "parameter_precision='fp32'"):
             Pi05Config.from_config(config, mode="train")
+
+    def test_training_checks_fsdp_parameter_dtype_when_enabled(self):
+        config = _wrap({
+            "model": {"checkpoint": "unused", "state_dim": 2, "action_dim": 2,
+                      "action_horizon": 2, "precision": "fp32"},
+            "runtime": {"precision": "fp32", "launcher": "auto",
+                        "fsdp": {"enabled": True, "param_dtype": "bf16"}},
+        })
+        with self.assertRaisesRegex(ValueError, r"runtime\.fsdp\.param_dtype.*model\.precision"):
+            Pi05Config.from_config(config, mode="train")
+        config.runtime.fsdp.enabled = False
+        self.assertEqual(Pi05Config.from_config(config, mode="train").torch_dtype, torch.float32)
+        config.runtime.fsdp = {"enabled": "auto"}
+        with mock.patch.dict(os.environ, WORLD_SIZE="1"):
+            self.assertEqual(Pi05Config.from_config(config, mode="train").torch_dtype, torch.float32)
+        with mock.patch.dict(os.environ, WORLD_SIZE="2"), self.assertRaisesRegex(
+            ValueError, r"runtime\.fsdp\.param_dtype"
+        ):
+            Pi05Config.from_config(config, mode="train")
+        config.runtime.fsdp = {"enabled": True, "param_dtype": "bf16"}
+        config.model.precision = config.runtime.precision = "bf16"
+        self.assertEqual(Pi05Config.from_config(config, mode="train").torch_dtype, torch.bfloat16)
 
     def test_training_rejects_mismatched_compute_precision(self) -> None:
         config = _wrap(

@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 
+from dobot_nexus.core.contracts import RTCGuidanceOptions
 from dobot_nexus.inference.handlers import PredictionHandler
 
 OPENPI_TO_NEXUS_IMAGES = {
@@ -15,6 +16,7 @@ OPENPI_TO_NEXUS_IMAGES = {
     "right_camera": "right_wrist",
 }
 OPENPI_PROTOCOL_NAME = "openpi-websocket-msgpack_numpy"
+_UNSET = object()
 
 
 def validated_camera_mapping(
@@ -54,6 +56,24 @@ def _image_to_hwc_uint8(value: Any, name: str, image_size: tuple[int, int]) -> n
     return np.ascontiguousarray(image)
 
 
+def _parse_openpi_rtc(observation: Mapping[str, Any]) -> RTCGuidanceOptions | None:
+    raw_rtc = observation.get("rtc")
+    if isinstance(raw_rtc, RTCGuidanceOptions):
+        return raw_rtc
+    if isinstance(raw_rtc, Mapping):
+        return RTCGuidanceOptions(**dict(raw_rtc))
+    if raw_rtc is not None:
+        raise TypeError(f"OpenPI observation.rtc must be a mapping, got {type(raw_rtc)!r}.")
+    if observation.get("prefix_actions") is not None:
+        return RTCGuidanceOptions(
+            mode=str(observation.get("rtc_mode", "auto")),
+            prefix_actions=observation["prefix_actions"],
+            inference_delay=observation.get("inference_delay", 0),
+            execution_horizon=observation.get("execution_horizon"),
+        )
+    return None
+
+
 def build_nexus_observation(
     observation: Mapping[str, Any],
     *,
@@ -85,7 +105,11 @@ def build_nexus_observation(
             "OpenPI observation.prompt must be a non-empty string, or configure --default-prompt."
         )
 
+    control = observation.get("control")
+    if control is not None and not isinstance(control, Mapping):
+        raise TypeError("OpenPI observation.control must be a mapping.")
     return {
+        **({"control": dict(control)} if control is not None else {}),
         "images": {
             nexus_name: _image_to_hwc_uint8(raw_images[openpi_name], openpi_name, image_size)
             for openpi_name, nexus_name in camera_mapping.items()
@@ -125,21 +149,25 @@ class NexusOpenPiPolicy:
         policy: Any,
         *,
         seed: int = 42,
-        num_steps: int = 10,
+        num_steps=_UNSET,
         vary_seed: bool = True,
         default_prompt: str | None = None,
         camera_mapping: Mapping[str, str] = OPENPI_TO_NEXUS_IMAGES,
     ) -> None:
         self.policy = policy
         self.seed = int(seed)
-        self.num_steps = int(num_steps)
+        if num_steps is _UNSET:
+            config = getattr(policy, "config", None)
+            inference = config.get("inference") if isinstance(config, Mapping) else None
+            num_steps = inference.get("num_steps", 10) if isinstance(inference, Mapping) else 10
+        self.num_steps = None if num_steps is None else int(num_steps)
         self.vary_seed = bool(vary_seed)
         self.default_prompt = default_prompt
         self.camera_mapping = validated_camera_mapping(
             camera_mapping, camera_names=policy.spec.camera_names
         )
         self.prediction = PredictionHandler(
-            policy, seed=seed, num_steps=num_steps, vary_seed=vary_seed
+            policy, seed=seed, num_steps=self.num_steps, vary_seed=vary_seed
         )
 
     def infer(self, observation: Mapping[str, Any]) -> dict[str, Any]:
@@ -150,7 +178,11 @@ class NexusOpenPiPolicy:
             default_prompt=self.default_prompt,
             camera_mapping=self.camera_mapping,
         )
-        result = self.prediction(canonical, replay_seed=observation.get("replay_seed"))
+        rtc_options = _parse_openpi_rtc(observation)
+        call_kwargs: dict[str, Any] = {"replay_seed": observation.get("replay_seed")}
+        if rtc_options is not None:
+            call_kwargs["rtc"] = rtc_options
+        result = self.prediction(canonical, **call_kwargs)
         actions = np.asarray(result["actions"], dtype=np.float32)
         expected = (
             1,
@@ -180,6 +212,7 @@ def build_openpi_metadata(
         **policy_identity(policy),
         "protocol": OPENPI_PROTOCOL_NAME,
         "supports_replay_seed": True,
+        "supports_rtc": getattr(policy, "supports_rtc", True),
         "policy_spec": policy.spec.to_dict(),
         "input_schema": {
             "state": [policy.spec.state_dim],

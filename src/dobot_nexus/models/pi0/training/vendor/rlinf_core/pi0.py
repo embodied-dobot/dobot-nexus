@@ -72,7 +72,12 @@ def posemb_sincos(
         0.0, 1.0, embedding_dim // 2, device=pos.device, dtype=torch.float32
     )
     period = min_period * (max_period / min_period) ** fraction
-    sinusoid_input = torch.einsum("i,j->ij", pos.float(), 1.0 / period * 2 * torch.pi)
+    inv_period = 1.0 / period * 2 * torch.pi
+    sinusoid_input = (
+        torch.einsum("i,j->ij", pos.float(), inv_period)
+        if pos.dim() == 1
+        else torch.einsum("...i,j->...ij", pos.float(), inv_period)
+    )
     # Match JAX which keeps posemb in float32. However, PT Linear does not support
     # mixed float32/bf16 matmul, so cast back to the model's embed_dtype.
     # The caller should upcast to float32 if needed for high-precision ops.
@@ -222,7 +227,7 @@ class Pi0(model.BaseModel):
 
         tokens = torch.cat(tokens, dim=1)
         input_mask = torch.cat(input_mask, dim=1)
-        ar_mask = torch.tensor(ar_mask, device=tokens.device)
+        ar_mask = torch.zeros(len(ar_mask), dtype=torch.bool, device=tokens.device)
         return tokens, input_mask, ar_mask
 
     def embed_suffix(
@@ -230,6 +235,8 @@ class Pi0(model.BaseModel):
         obs: model.Observation,
         noisy_actions: torch.Tensor,
         timestep: torch.Tensor,
+        cached_state_token: torch.Tensor | None = None,
+        cached_time_tokens: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """Embed the suffix (state + noisy actions + time embedding).
 
@@ -252,14 +259,15 @@ class Pi0(model.BaseModel):
         # Cast to embed_dtype to ensure consistency between training and inference
         # (during training FSDP2 casts forward inputs, but inference may pass float32).
         noisy_actions = noisy_actions.to(self.embed_dtype)
-        timestep = timestep.to(self.embed_dtype)
 
         if not self.pi05:
             # Add a single state token
             # Eval transforms keep state in fp32 after normalization, while
             # the model is commonly loaded directly in bf16. Match the state
             # projection input to its compute dtype just like actions/time.
-            state_token = self.state_proj(obs.state.to(self.embed_dtype))[:, None, :]
+            state_token = cached_state_token
+            if state_token is None:
+                state_token = self.state_proj(obs.state.to(self.embed_dtype))[:, None, :]
             tokens.append(state_token)
             input_mask.append(
                 torch.ones(B, 1, dtype=torch.bool, device=state_token.device)
@@ -269,9 +277,11 @@ class Pi0(model.BaseModel):
         action_tokens = self.action_in_proj(noisy_actions)
 
         # Time embedding
-        time_emb = posemb_sincos(
-            timestep, self.action_in_proj.out_features, min_period=4e-3, max_period=4.0
-        )
+        time_emb = cached_time_tokens
+        if time_emb is None:
+            time_emb = posemb_sincos(
+                timestep.to(self.embed_dtype), self.action_in_proj.out_features
+            )
 
         if self.pi05:
             # Time MLP for adaRMS conditioning
@@ -283,8 +293,10 @@ class Pi0(model.BaseModel):
             adarms_cond = time_emb
         else:
             # Mix timestep + action through MLP
-            time_tokens = einops.repeat(
-                time_emb, "b emb -> b s emb", s=self.action_horizon
+            time_tokens = (
+                einops.repeat(time_emb, "b emb -> b s emb", s=self.action_horizon)
+                if time_emb.dim() == 2
+                else time_emb
             )
             action_time_tokens = torch.cat([action_tokens, time_tokens], dim=-1)
             action_time_tokens = self.action_time_mlp_in(action_time_tokens)
@@ -336,6 +348,8 @@ class Pi0(model.BaseModel):
         noise: torch.Tensor | None = None,
         time: torch.Tensor | None = None,
         memory_inputs=None,
+        rtc_delays: torch.Tensor | None = None,
+        rtc_clean_time: float = 0.0,
     ) -> torch.Tensor:
         """Compute flow matching loss.
 
@@ -370,16 +384,26 @@ class Pi0(model.BaseModel):
             time = time * 0.999 + 0.001
         else:
             time = time.to(dtype=dtype)
-        time_expanded = time[:, None, None]
-
-        # Flow matching interpolation
-        x_t = time_expanded * noise + (1 - time_expanded) * actions
+        if rtc_delays is None:
+            time_expanded = time[:, None, None]
+            x_t = time_expanded * noise + (1 - time_expanded) * actions
+            time_for_suffix = time
+        else:
+            step_idx = torch.arange(self.action_horizon, device=device)[None, :]
+            is_prefix = step_idx < rtc_delays.to(device=device, dtype=torch.long)[:, None]
+            base_time = time[:, None].expand(B, self.action_horizon) if time.dim() == 1 else time
+            time_expanded = base_time.unsqueeze(-1)
+            x_t_noisy = time_expanded * noise + (1 - time_expanded) * actions
+            x_t = torch.where(is_prefix.unsqueeze(-1), actions, x_t_noisy)
+            time_for_suffix = torch.where(
+                is_prefix, torch.full_like(base_time, float(rtc_clean_time)), base_time
+            )
         u_t = noise - actions
 
         # One forward pass for prefix + suffix
         prefix_tokens, prefix_mask, prefix_ar_mask = self.embed_prefix(observation)
         suffix_tokens, suffix_mask, suffix_ar_mask, adarms_cond = self.embed_suffix(
-            observation, x_t, time
+            observation, x_t, time_for_suffix
         )
 
         input_mask = torch.cat([prefix_mask, suffix_mask], dim=1)
@@ -431,6 +455,8 @@ class Pi0(model.BaseModel):
         t_tensor: torch.Tensor,
         kv_cache: tuple,
         prefix_mask: torch.Tensor,
+        cached_state_token=None, cached_time_tokens=None,
+        cached_attn_mask=None, cached_positions=None,
         **memory_kwargs,
     ) -> torch.Tensor:
         """One suffix forward pass (action expert) given the prefix KV cache.
@@ -439,21 +465,18 @@ class Pi0(model.BaseModel):
         ``action_horizon`` positions: (B, action_horizon, action_expert_width).
         """
         suffix_tokens, suffix_mask, suffix_ar_mask, adarms_cond = self.embed_suffix(
-            observation, x_t, t_tensor
+            observation, x_t, t_tensor, cached_state_token, cached_time_tokens
         )
-        suffix_len = suffix_tokens.shape[1]
-        suffix_attn_mask = make_attn_mask(suffix_mask, suffix_ar_mask)
-        prefix_to_suffix_mask = einops.repeat(prefix_mask, "b p -> b s p", s=suffix_len)
-        full_attn_mask = torch.cat([prefix_to_suffix_mask, suffix_attn_mask], dim=-1)
-        suffix_positions = (
-            torch.sum(prefix_mask, dim=-1)[:, None]
-            + torch.cumsum(suffix_mask.int(), dim=-1)
-            - 1
-        )
+        if cached_attn_mask is None:
+            prefix_part = prefix_mask[:, None, :].expand(-1, suffix_tokens.shape[1], -1)
+            suffix_part = make_attn_mask(suffix_mask, suffix_ar_mask)
+            cached_attn_mask = torch.cat([prefix_part, suffix_part], -1)
+        if cached_positions is None:
+            cached_positions = prefix_mask.sum(-1)[:, None] + suffix_mask.int().cumsum(-1) - 1
         outputs, _ = self.llm(
             [None, suffix_tokens],
-            positions=suffix_positions,
-            mask=full_attn_mask,
+            positions=cached_positions,
+            mask=cached_attn_mask,
             kv_cache=kv_cache,
             adarms_cond=[None, adarms_cond],
             **memory_kwargs,
@@ -472,6 +495,16 @@ class Pi0(model.BaseModel):
         noise: torch.Tensor | None = None,
         rng: torch.Generator | None = None,
         memory_inputs=None,
+        prefix_actions: torch.Tensor | None = None,
+        inference_delay: int = 0,
+        rtc_clean_time: float = 0.0,
+        rtc_prefix_mask: torch.Tensor | None = None,
+        rtc_guided_target: torch.Tensor | None = None,
+        rtc_guided_weights: torch.Tensor | None = None,
+        rtc_guided_betas: torch.Tensor | None = None,
+        _prefix_fn=None,
+        _suffix_fn=None,
+        _step_fn=None,
         _cache_memory: bool = False,
     ) -> torch.Tensor:
         """Sample actions using Euler ODE solver.
@@ -504,19 +537,95 @@ class Pi0(model.BaseModel):
                 B, self.action_horizon, self.action_dim, device=device, generator=rng
             )
 
-        _, prefix_mask, kv_cache = self.build_prefix_cache(observation)
+        prefix_fn = self.build_prefix_cache if _prefix_fn is None else _prefix_fn
+        suffix_fn = self.run_suffix if _suffix_fn is None else _suffix_fn
+        _, prefix_mask, kv_cache = prefix_fn(observation)
+        if prefix_mask is not None:
+            length = self.action_horizon + int(not self.pi05)
+            ar = torch.arange(length, device=device) < (1 if self.pi05 else 2)
+            valid = torch.ones(B, length, device=device, dtype=torch.bool)
+            memory_kwargs.update(
+                cached_attn_mask=torch.cat([prefix_mask[:, None, :].expand(-1, length, -1),
+                                            make_attn_mask(valid, ar)], -1),
+                cached_positions=prefix_mask.sum(-1)[:, None] + torch.arange(length, device=device),
+            )
+            if not self.pi05:
+                memory_kwargs["cached_state_token"] = self.state_proj(
+                    observation.state.to(self.embed_dtype))[:, None, :]
 
-        x_t = noise
+        if rtc_guided_target is not None:
+            from dobot_nexus.modules.rtc.guidance import guided_vjp_velocity
+
+            kv_cache = tuple((k.detach(), v.detach()) for k, v in kv_cache)
+            betas = iter(rtc_guided_betas.unbind())
+
+            def _step_fn(x_t, time, denoiser_fn):
+                return guided_vjp_velocity(
+                    x_t, time=time, denoiser_fn=denoiser_fn, target=rtc_guided_target,
+                    weights=rtc_guided_weights, beta=next(betas),
+                )
+
+        use_mask_tensor = (
+            rtc_prefix_mask is not None and prefix_actions is not None and _step_fn is None
+        )
+
+        eff_delay = (
+            min(max(int(inference_delay), 0), int(prefix_actions.shape[1]), self.action_horizon)
+            if prefix_actions is not None and _step_fn is None and not use_mask_tensor
+            else 0
+        )
+        if use_mask_tensor:
+            prefix = prefix_actions[:, :self.action_horizon].to(noise)
+            if prefix.shape[1] < self.action_horizon:
+                prefix = F.pad(prefix, (0, 0, 0, self.action_horizon - prefix.shape[1]))
+            mask = rtc_prefix_mask.unsqueeze(-1)
+            x_t = torch.where(mask, prefix, noise)
+        elif eff_delay > 0:
+            prefix_slice = prefix_actions[:, :eff_delay].to(device=device, dtype=noise.dtype)
+            x_t = torch.cat([prefix_slice, noise[:, eff_delay:]], dim=1)
+        else:
+            prefix_slice = None
+            x_t = noise
         t = 1.0
 
         # Euler integration
         while t >= -dt / 2:
-            t_tensor = torch.full((B,), t, device=device, dtype=torch.float32)
-            suffix_out_act = self.run_suffix(
-                observation, x_t, t_tensor, kv_cache, prefix_mask, **memory_kwargs
-            )
-            v_t = self.velocity_from_suffix(suffix_out_act)
-            x_t = x_t + dt * v_t
+            if use_mask_tensor:
+                t_tensor = torch.where(rtc_prefix_mask, float(rtc_clean_time),
+                                       torch.full((B, self.action_horizon), t, device=device,
+                                                  dtype=torch.float32))
+            elif eff_delay > 0:
+                t_tensor = torch.full(
+                    (B, self.action_horizon), t, device=device, dtype=torch.float32
+                )
+                t_tensor[:, :eff_delay] = float(rtc_clean_time)
+            else:
+                t_tensor = torch.full((B,), t, device=device, dtype=torch.float32)
+
+            if _step_fn is not None:
+                def _denoise(x_in, _t=t_tensor):
+                    out_act = suffix_fn(
+                        observation, x_in, _t, kv_cache, prefix_mask, **memory_kwargs
+                    )
+                    return self.velocity_from_suffix(out_act)
+
+                step_time = t_tensor[0] if rtc_guided_target is not None else t
+                v_t = _step_fn(x_t, step_time, _denoise)
+            else:
+                suffix_out_act = suffix_fn(
+                    observation, x_t, t_tensor, kv_cache, prefix_mask, **memory_kwargs
+                )
+                v_t = self.velocity_from_suffix(suffix_out_act)
+
+            x_next = x_t + dt * v_t
+            if use_mask_tensor:
+                x_t = torch.where(mask, prefix.to(x_next.dtype), x_next)
+            elif eff_delay > 0 and prefix_slice is not None:
+                x_t = torch.cat(
+                    [prefix_slice.to(dtype=x_next.dtype), x_next[:, eff_delay:]], dim=1
+                )
+            else:
+                x_t = x_next.detach() if rtc_guided_target is not None else x_next
             t = t + dt
 
         return x_t

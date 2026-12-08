@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 
-from dobot_nexus.core.config import resolve_autocast
+from dobot_nexus.core.config import resolve_autocast, resolve_training_runtime
+from dobot_nexus.modules.rtc import TrainRTCConfig, restore_artifact_rtc_config
 
 TRAINING_RECIPE = "openpi_augmax041_fp32_v1"
 
@@ -33,16 +34,25 @@ def resolve_core_settings(config, *, mode):
     default = model.get("operator_numerics", "legacy")
     max_token_len = int(model.get("max_token_len", 200))
     if mode == "infer" and model.get("artifact"):
-        from dobot_nexus.core.artifacts import load_manifest, resolve_artifact
+        from dobot_nexus.core.artifacts import (
+            get_verified_artifact_snapshot,
+            load_manifest,
+            resolve_artifact,
+        )
         from dobot_nexus.core.config import load_config
 
         root = resolve_artifact(model.artifact)
-        saved = load_config(root / "config_resolved.yaml", expected_task="train")
+        snapshot = get_verified_artifact_snapshot(root)
+        if snapshot is None:
+            saved = load_config(root / "config_resolved.yaml", expected_task="train")
+            manifest = load_manifest(root)
+        else:
+            manifest, saved = snapshot
         # Legacy Memory artifacts already used OpenPI math; their model-owned
         # resolver supplies that default. Legacy BC artifacts used legacy math.
         trained_default = "openpi" if saved.model.target.endswith(":Pi05MemoryModel") else "legacy"
         trained = saved.model.get("operator_numerics", trained_default)
-        metadata = load_manifest(root).get("model", {})
+        metadata = manifest.get("model", {})
         recorded = metadata.get("operator_numerics", trained)
         if recorded != trained:
             raise ValueError("Artifact operator_numerics disagrees with its saved configuration.")
@@ -64,6 +74,7 @@ def resolve_core_settings(config, *, mode):
         if "model_action_dim" in model and model.model_action_dim != trained_dim:
             raise ValueError("Cannot override trained model.model_action_dim.")
         model["model_action_dim"] = trained_dim
+        restore_artifact_rtc_config(model, saved.model, metadata)
     if default not in {"legacy", "openpi"}:
         raise ValueError("model.operator_numerics must be 'legacy' or 'openpi'.")
     model["operator_numerics"] = default
@@ -145,6 +156,7 @@ class Pi05Config:
     discrete_state_input: bool = True
     operator_numerics: str = "legacy"
     autocast: str = "auto"
+    rtc: TrainRTCConfig = field(default_factory=TrainRTCConfig)
 
     @classmethod
     def from_config(cls, config, *, mode: str) -> Pi05Config:
@@ -181,6 +193,7 @@ class Pi05Config:
             else model.get("inference_parameter_precision", compute_precision)
         )
         operator_numerics, max_token_len = resolve_core_settings(config, mode=mode)
+        rtc_cfg = TrainRTCConfig.from_mapping(model.get("rtc"))
         result = cls(
             checkpoint=checkpoint,
             precision=compute_precision,
@@ -206,6 +219,7 @@ class Pi05Config:
             model_action_dim=model.get("model_action_dim", 32),
             max_token_len=max_token_len,
             operator_numerics=operator_numerics,
+            rtc=rtc_cfg,
         )
         result.validate()
         if (mode == "infer" and result.torch_dtype == torch.float32
@@ -217,7 +231,9 @@ class Pi05Config:
         if (mode == "infer"
                 and result.torch_compile and result.torch_compile_mode == "openpi"
                 and result.operator_numerics != "openpi"):
-            raise ValueError("runtime.compile_mode='openpi' requires model.operator_numerics='openpi'.")
+            raise ValueError(
+                "runtime.compile_mode='openpi' requires model.operator_numerics='openpi'."
+            )
         if (mode == "infer"
                 and result.torch_compile and result.torch_compile_mode == "legacy"
                 and result.operator_numerics != "legacy"):
@@ -242,6 +258,18 @@ class Pi05Config:
                     f"compute dtype during training, got {compute_precision!r} and "
                     f"{runtime_precision!r}."
                 )
+            fsdp = config.get("runtime", {}).get("fsdp", {})
+            enabled = fsdp.get("enabled", False)
+            if enabled == "auto":
+                enabled = resolve_training_runtime(config).fsdp.enabled
+            if enabled is True:
+                param_precision = str(fsdp.get("param_dtype", "bf16"))
+                param_dtype = _torch_dtype(param_precision, field="runtime.fsdp.param_dtype")
+                if param_dtype != result.torch_dtype:
+                    raise ValueError(
+                        "runtime.fsdp.param_dtype and model.precision must match during training, "
+                        f"got {param_precision!r} and {compute_precision!r}."
+                    )
         return result
 
     @property
@@ -291,6 +319,7 @@ class Pi05Config:
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"Pi0.5 model.{name} must be a positive integer.")
+        self.rtc.validate_horizon(self.action_horizon)
         if type(self.model_action_dim) is not int or self.model_action_dim <= 0:
             raise ValueError("Pi0.5 model.model_action_dim must be a positive integer.")
         if self.model_action_dim < max(self.state_dim, self.action_dim):
@@ -303,7 +332,12 @@ class Pi05Config:
             raise ValueError("Pi0.5 num_steps must be positive.")
         if self.cuda_graph_max_entries <= 0:
             raise ValueError("runtime.cuda_graph_max_entries must be positive.")
-        if self.torch_compile_mode not in {"legacy", "openpi", "default", "max-autotune-no-cudagraphs"}:
+        if self.torch_compile_mode not in {
+            "legacy",
+            "openpi",
+            "default",
+            "max-autotune-no-cudagraphs",
+        }:
             raise ValueError(
                 "Pi0.5 runtime.compile_mode must be 'legacy', 'openpi', 'default', "
                 "or 'max-autotune-no-cudagraphs'."
@@ -314,8 +348,10 @@ class Pi05Config:
             raise ValueError("Pi0.5 model.inference_backend must be 'torch'.")
         if self.image_size != (224, 224):
             raise ValueError("The aligned Pi0.5 operator requires model.image_size=[224, 224].")
-        if set(self.camera_mapping.values()) != set(_DEFAULT_CAMERAS.values()):
+        slots = tuple(self.camera_mapping.values())
+        if (not slots or len(set(slots)) != len(slots)
+                or not set(slots).issubset(_DEFAULT_CAMERAS.values())):
             raise ValueError(
-                "Pi0.5 cameras must populate base_0_rgb, left_wrist_0_rgb, and "
-                "right_wrist_0_rgb exactly once."
+                "Pi0.5 cameras must map a nonempty subset of base_0_rgb, "
+                "left_wrist_0_rgb, and right_wrist_0_rgb without duplicate slots."
             )

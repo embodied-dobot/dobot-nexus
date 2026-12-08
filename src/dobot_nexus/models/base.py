@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -8,9 +9,11 @@ import torch
 from torch import nn
 
 from dobot_nexus.core.contracts import (
+    EncodedActionBatch,
     ObservationBatch,
     PolicyOutput,
     PolicySpec,
+    RLFeatureBatch,
     SamplingOptions,
     TrainOutput,
 )
@@ -31,6 +34,11 @@ class BaseDataAdapter(ABC):
     def decode_actions(self, actions: Any, *, aux: dict[str, Any] | None = None) -> PolicyOutput:
         raise NotImplementedError
 
+    def encode_executed_actions(
+        self, actions: Any, *, aux: dict[str, Any] | None = None
+    ) -> EncodedActionBatch:
+        raise NotImplementedError(f"{type(self).__name__} does not support RL action encoding.")
+
 
 class BaseVLAModule(nn.Module, ABC):
     """Model contract used by the common trainer and inference policy.
@@ -42,10 +50,22 @@ class BaseVLAModule(nn.Module, ABC):
 
     adapter: BaseDataAdapter
 
+    def extract_rl_features(
+        self, observation: ObservationBatch, options: SamplingOptions
+    ) -> RLFeatureBatch:
+        """Extract detached features; vector rollout also needs per-row action_contexts."""
+        raise NotImplementedError(f"{type(self).__name__} does not support RL feature extraction.")
+
     @classmethod
     @abstractmethod
     def from_config(cls, config, *, mode: str) -> BaseVLAModule:
         raise NotImplementedError
+
+    @staticmethod
+    def validate_artifact_data_overrides(
+        requested: Mapping[str, Any], trained: Mapping[str, Any]
+    ) -> None:
+        """Optionally reject incompatible caller settings before restoring the Artifact's data."""
 
     @abstractmethod
     def build_train_dataloader(self, config):
@@ -71,6 +91,17 @@ class BaseVLAModule(nn.Module, ABC):
     @abstractmethod
     def policy_spec(self) -> PolicySpec:
         raise NotImplementedError
+
+    @property
+    def rtc_modes(self) -> tuple[str, ...]:
+        """Ordered native RTC modes supported inside ``predict_action_chunk``.
+
+        When non-empty, ``rtc_modes[0]`` selects the model's preferred mode for
+        ``RTCGuidanceOptions(mode='auto')``. Models returning ``()`` automatically
+        receive universal chunk-space soft blending from ``InferencePolicy``.
+        Return ``("off",)`` to disable RTC.
+        """
+        return ()
 
     def get_param_groups(self, optim_config) -> Any:
         return self.parameters()

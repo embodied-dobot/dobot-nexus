@@ -1,15 +1,50 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import shutil
-from contextlib import nullcontext
+import stat
+import tempfile
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import yaml
 
 from dobot_nexus.core.config import resolve_autocast, save_config, to_plain_dict
+
+_verified_snapshot = ContextVar("verified_artifact_snapshot", default=None)
+
+
+@contextmanager
+def verified_artifact_snapshot(artifact_dir, manifest, training_config):
+    """Pin the artifact metadata used by constructors in this execution context."""
+    root = Path(artifact_dir).expanduser().resolve()
+    token = _verified_snapshot.set((root, copy.deepcopy((manifest, training_config))))
+    try:
+        yield
+    finally:
+        _verified_snapshot.reset(token)
+
+
+def get_verified_artifact_snapshot(path, *, resolve_pointer=True):
+    active = _verified_snapshot.get()
+    if active is None:
+        return None
+    root, snapshot = active
+    candidate = Path(path).expanduser().resolve()
+    if candidate != root:
+        if not resolve_pointer:
+            return None
+        try:
+            if resolve_artifact(candidate) != root:
+                return None
+        except (FileNotFoundError, ValueError):
+            return None
+    return copy.deepcopy(snapshot)
 
 
 def resume_fingerprint(config) -> str:
@@ -103,9 +138,12 @@ def _resolve_latest_file(path: Path) -> Path:
 
 
 def _write_pointer(path: Path, target_name: str) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(f"{target_name}\n", encoding="utf-8")
-    temporary.replace(path)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        temporary.write_text(f"{target_name}\n", encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _save_manifest(payload: dict[str, Any], path: Path) -> None:
@@ -114,8 +152,77 @@ def _save_manifest(payload: dict[str, Any], path: Path) -> None:
     temporary.replace(path)
 
 
+def resolve_checkpoint_artifact(checkpoint: Any) -> Path | None:
+    """Find the Artifact owning a checkpoint directory, weight file or symlink."""
+    if not isinstance(checkpoint, (str, Path)) or not str(checkpoint).strip():
+        return None
+    expanded = Path(checkpoint).expanduser()
+    if expanded.name in {"", ".", ".."}:
+        lexical = expanded.resolve()
+    else:
+        lexical = expanded.parent.resolve() / expanded.name
+    variants: list[Path] = []
+    current = lexical
+    for _ in range(40):
+        if current in variants:
+            break
+        variants.append(current)
+        if not current.is_symlink():
+            break
+        hop = current.readlink()
+        if not hop.is_absolute():
+            hop = current.parent / hop
+        current = (
+            hop.resolve() if hop.name in {"", ".", ".."} else (hop.parent.resolve() / hop.name)
+        )
+    resolved = lexical.resolve()
+    if resolved not in variants:
+        variants.append(resolved)
+
+    def is_artifact_root(directory: Path) -> bool:
+        return (
+            (directory / "manifest.yaml").is_file()
+            or (directory / "deployment/groot_config.json").is_file()
+            or (directory / "deployment/memory/vision.npz").is_file()
+            or (
+                (directory / "config_resolved.yaml").is_file()
+                and (directory / "deployment").is_dir()
+            )
+        )
+
+    for path in variants:
+        if path.is_dir():
+            if is_artifact_root(path):
+                return path
+            if path.parts[-2:] == ("deployment", "pytorch") and is_artifact_root(path.parents[1]):
+                return path.parents[1]
+            if (
+                path.name == "deployment"
+                and (path / "groot_config.json").is_file()
+                and is_artifact_root(path.parent)
+            ):
+                return path.parent
+        elif path.is_file():
+            if (
+                path.parts[-3:] == ("deployment", "pytorch", "full_weights.pt")
+                and is_artifact_root(path.parents[2])
+            ):
+                return path.parents[2]
+            if path.parts[-2:] == ("deployment", "full_weights.pt") and is_artifact_root(
+                path.parents[1]
+            ):
+                return path.parents[1]
+    for path in variants:
+        if path.is_file() and is_artifact_root(path.parent):
+            return path.parent
+    return None
+
+
 def resolve_artifact(path: str | Path) -> Path:
     candidate = Path(path).expanduser().resolve()
+    active = _verified_snapshot.get()
+    if active is not None and candidate == active[0]:
+        return candidate
     if candidate.is_file() and candidate.name in {
         "latest.txt",
         "latest_deployment.txt",
@@ -134,13 +241,16 @@ def resolve_artifact(path: str | Path) -> Path:
             candidate = _resolve_latest_file(pointer)
     if not candidate.is_dir():
         raise FileNotFoundError(f"Artifact directory not found: {candidate}")
-    if not (candidate / "manifest.yaml").is_file():
+    if (active is None or candidate != active[0]) and not (candidate / "manifest.yaml").is_file():
         raise FileNotFoundError(f"Artifact manifest not found: {candidate / 'manifest.yaml'}")
     return candidate
 
 
 def load_manifest(artifact_dir: str | Path) -> dict[str, Any]:
     root = resolve_artifact(artifact_dir)
+    snapshot = get_verified_artifact_snapshot(root, resolve_pointer=False)
+    if snapshot is not None:
+        return snapshot[0]
     with (root / "manifest.yaml").open("r", encoding="utf-8") as handle:
         payload = yaml.safe_load(handle) or {}
     if payload.get("schema_version") not in {1, 2}:
@@ -168,8 +278,6 @@ class ArtifactManager:
         final: bool = False,
         ema=None,
     ) -> Path:
-        import torch
-
         del final  # Deployment artifacts are intentionally produced at every checkpoint.
         resume_limit = config.get("train", {}).get("resume_limit", 2)
         if resume_limit is not None:
@@ -178,21 +286,43 @@ class ArtifactManager:
                 raise ValueError("train.resume_limit must be null or a non-negative integer.")
         checkpoint_name = f"step_{step:08d}"
         checkpoint_dir = self.checkpoint_root / checkpoint_name
-        staging_dir = self.checkpoint_root / f".{checkpoint_name}.tmp"
-
-        preflight_error = None
+        staging_dir = preflight_error = None
         if runtime.is_main_process:
-            if checkpoint_dir.exists():
-                preflight_error = f"Checkpoint already exists: {checkpoint_dir}"
-            else:
-                if staging_dir.exists():
-                    shutil.rmtree(staging_dir)
-                staging_dir.mkdir(parents=True)
-        preflight_error = runtime.broadcast_object(preflight_error)
-        if preflight_error:
-            raise FileExistsError(preflight_error)
-        runtime.wait_for_everyone()
+            try:
+                if checkpoint_dir.exists():
+                    raise FileExistsError(f"Checkpoint already exists: {checkpoint_dir}")
+                staging_dir = Path(tempfile.mkdtemp(
+                    dir=self.checkpoint_root, prefix=f".{checkpoint_name}.tmp."
+                ))
+            except OSError as exc:
+                preflight_error = exc
+        staging_dir, preflight_error = runtime.broadcast_object((staging_dir, preflight_error))
+        if preflight_error is not None:
+            raise preflight_error
+        try:
+            return self._save_staged(
+                staging_dir,
+                checkpoint_dir,
+                model,
+                runtime,
+                optimizer,
+                scheduler,
+                config,
+                step,
+                metrics,
+                data_state,
+                ema,
+                resume_limit,
+            )
+        finally:
+            if runtime.is_main_process and staging_dir.exists():
+                shutil.rmtree(staging_dir)
 
+    def _save_staged(self, staging_dir, checkpoint_dir, model, runtime, optimizer, scheduler,
+                     config, step, metrics, data_state, ema, resume_limit):
+        import torch
+
+        checkpoint_name = checkpoint_dir.name
         resume_enabled = resume_limit != 0
         if resume_enabled:
             if ema is not None:
@@ -305,6 +435,7 @@ class ArtifactManager:
                     "files": files,
                 }
                 _save_manifest(manifest, staging_dir / "manifest.yaml")
+                staging_dir.chmod(stat.S_IMODE(self.checkpoint_root.stat().st_mode))
                 staging_dir.replace(checkpoint_dir)
                 _write_pointer(self.checkpoint_root / "latest_deployment.txt", checkpoint_name)
                 _write_pointer(self.checkpoint_root / "latest.txt", checkpoint_name)
