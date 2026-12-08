@@ -5,11 +5,28 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dobot-nexus"
 version = "1.0.0"
-description = "Algorithm-facing VLA training and inference mapping layer."
+description = "An open, modular PyTorch-native Embodied AI training and inference platform — unifying VLA, World/World-Action Models (WM/WAM), and Robot Use Agents (RUA) from large-scale training and RL to real-robot deployment."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
+keywords = [
+  "embodied-ai",
+  "robotics",
+  "robot-learning",
+  "vision-language-action",
+  "vla",
+  "embodied-agent",
+  "robot-use-agent",
+  "imitation-learning",
+  "reinforcement-learning",
+  "real-time-chunking",
+  "pytorch",
+  "pi0",
+  "pi05",
+  "groot",
+  "lerobot",
+]
 dependencies = [
   "numpy>=1.24",
   "PyYAML>=6.0",
@@ -17,9 +34,9 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/dobotwam/dobot-nexus"
-Issues = "https://github.com/dobotwam/dobot-nexus/issues"
-Documentation = "https://github.com/dobotwam/dobot-nexus/tree/main/docs"
+Repository = "https://github.com/embodied-dobot/dobot-nexus"
+Issues = "https://github.com/embodied-dobot/dobot-nexus/issues"
+Documentation = "https://github.com/embodied-dobot/dobot-nexus/tree/main/docs"
 
 [project.optional-dependencies]
 accelerate = ["accelerate>=1.14,<2"]

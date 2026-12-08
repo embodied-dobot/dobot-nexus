@@ -1,7 +1,7 @@
 # Dobot Nexus
 
 <p align="center">
-  <strong>开放式模块化具身智能基础设施 —— 多范式 VLA 现已就绪 · 世界模型（WM）设计中 · 世界-动作模型（WAM）演进路线</strong>
+  <strong>开放式模块化原生 PyTorch 具身智能训推平台 —— 统一 VLA、世界/世界-动作模型（WM/WAM）与机器人使用智能体（RUA），贯通大规模训练、强化学习与真机部署</strong>
 </p>
 
 <p align="center">
@@ -49,7 +49,7 @@
 
 ## 📝 简介
 
-🍲 **Dobot Nexus** 是一个契约驱动、原生 PyTorch 的具身智能训练、推理与真机部署框架。平台现已打通主流 **VLA（Vision-Language-Action）** 基础模型在**行为克隆（BC）**、**长时序历史记忆（Memory）**、**离线强化学习 / 优势条件策略（RECAP / ACP）**、**残差与在线强化学习（`RLToken`）**、**训推一体化实时动作分块（RTC）**以及**多本体真机闭环控制**上的全链路能力，同时正构建向 **WM（World Models）** 与 **WAM（World-Action Models）** 演进的统一底座。
+🍲 **Dobot Nexus** 是一个开放式、契约驱动、原生 PyTorch 的具身智能训练、推理与真机部署平台 —— 致力于在统一底座上贯通 **VLA（Vision-Language-Action）** 基础模型、**世界 / 世界-动作模型（WM/WAM）** 与 **机器人使用智能体（Robot Use Agents, RUA）**。当前 `main` 主干已全面打通主流 VLA 模型在**行为克隆（BC）**、**长时序历史记忆（Memory）**、**离线强化学习 / 优势条件策略（RECAP / ACP）**、**残差与在线强化学习（`RLToken`）**、**训推一体化实时动作分块（RTC）**以及**多本体真机闭环控制**上的全链路能力，同时正构建向 **WM/WAM** 与高阶自主 **RUA** 演进的统一底座。
 
 🍔 区别于将训练循环、推理服务与特定硬件强耦合的单体模型仓库，Dobot Nexus 将稳定的平台公共契约（`core/`、`training/`、`inference/`、`runtime/`）与共享数据层（`data/`）同完全隔离的模型自有算子（`models/pi05/`、`models/pi0/`、`models/groot/`）、算法管线（`algorithms/recap/`、`algorithms/rltoken/`）及可复用组件（`modules/rtc/`、`modules/memory/`、`modules/value/`、`modules/serving/`）严格解耦。训练产出的检查点统一封装为自包含 **Schema v2 Artifact**，保障离线评测、HTTP/WebSocket 服务与真机闭环自动恢复一致的模型目标、公开维度、数据编解码器与锁定资产。
 
@@ -67,9 +67,9 @@
 
 ## 🎉 新闻
 
-- 🔥 **2026.12.01**：**原生 GR00T-N1.7 全栈适配（`BC` / `Memory` / `RECAP`）**正式合入 `dev`！支持 Qwen3-VL 层截断、多本体投影器（`1–132D`）、零初始化 FrameSample DiT 历史调制与单次历史 KV 缓存、单次图像编码双路 RECAP 条件路由、CPU `meta` 张量按需权重物化（共享词表去重与分片 `safetensors` 流式读取），以及 Blackwell B300（`sm_103`，`head_dim=72`）cuDNN SDPA 自动探测回退。详见 [GR00T 训推指南](docs/groot.md) 与 [配置模板](examples/configs/train/groot.yaml)。
-- 🔥 **2026.12.01**：**VLA 通用实时动作分块（`RTC`）训推框架与双模型 CUDA Graph 加速**正式合入 `dev`！新增 `modules/rtc/` 与共享 `TorchSamplerEngine`，支持训练期动作条件化（**TTAC**，含全局有效 token 梯度等权缩放）、推理期 **$\Pi\text{GDM}$ 伪逆引导去噪**、通用动作软融合、带 P95 延迟自适应估计的后台重叠推理 **`AsyncPolicySession`**，以及 `Pi0.5` 与 `Pi0` 动态延迟单图复用 **CUDA Graph**。详见 [VLA RTC 指南](docs/rtc.md)。
-- 🔥 **2026.11.30**：**Pi0.5 `RLToken` 残差/在线强化学习、解耦 `runtime/ray` 后端、Replay 性能优化与硬链接权重轮转**正式合入 `dev`！
+- 🔥 **2026.12.01**：**原生 GR00T-N1.7 全栈适配（`BC` / `Memory` / `RECAP`）**正式合入 `main`！支持 Qwen3-VL 层截断、多本体投影器（`1–132D`）、零初始化 FrameSample DiT 历史调制与单次历史 KV 缓存、单次图像编码双路 RECAP 条件路由、CPU `meta` 张量按需权重物化（共享词表去重与分片 `safetensors` 流式读取），以及 Blackwell B300（`sm_103`，`head_dim=72`）cuDNN SDPA 自动探测回退。详见 [GR00T 训推指南](docs/groot.md) 与 [配置模板](examples/configs/train/groot.yaml)。
+- 🔥 **2026.12.01**：**VLA 通用实时动作分块（`RTC`）训推框架与双模型 CUDA Graph 加速**正式合入 `main`！新增 `modules/rtc/` 与共享 `TorchSamplerEngine`，支持训练期动作条件化（**TTAC**，含全局有效 token 梯度等权缩放）、推理期 **$\Pi\text{GDM}$ 伪逆引导去噪**、通用动作软融合、带 P95 延迟自适应估计的后台重叠推理 **`AsyncPolicySession`**，以及 `Pi0.5` 与 `Pi0` 动态延迟单图复用 **CUDA Graph**。详见 [VLA RTC 指南](docs/rtc.md)。
+- 🔥 **2026.11.30**：**Pi0.5 `RLToken` 残差/在线强化学习、解耦 `runtime/ray` 后端、Replay 性能优化与硬链接权重轮转**正式合入 `main`！
   - **多阶段残差与在线 RL**：打通第一阶段瓶颈 Token 联合重建（`Pi05RLTokenModel`）、第二阶段 `rlt_td3_residual_v1`（Pre-clip 有界残差 Actor、双 Q Critic、已知成功行为锚定、离线特征缓存与联合预热、三角色 `Env`–`Rollout`–`Learner` 在线闭环与向量化仿真），以及组合策略 `RLTokenPolicy` 在离线 CLI、HTTP 与双臂 14D OpenPI WebSocket 上的无缝部署。
   - **Runtime 解耦与 Replay 性能优化**：将在线执行层下沉至 `runtime/`（`local/` 进程内后端 + 按需延迟加载的 `ray/` RLinf 后端，持久化与权重应用双通道 ACK 隔离）；回放池升级为 **`O(1)` 索引环形视图（`_IndexedRing`）**（支持 `uniform` 与 `demo_joint_50`）、只读视图采样、单遍 `residual_batch()` 拼批，并强化 LeRobot v2.1 Parquet 回合行边界校验。
   - **权重体积与安全轮转优化**：运行期 `SHA-256` 密封 `rltoken/features` 并剥离纯训练态 `token_decoder.*` 权重（**单份部署包减重 `-453 MB`**），跨步部署默认通过 POSIX **hardlink** 零拷贝复用特征包、仅增量导出 Actor 权重，并提供指针优先锁定的 `train.keep_last_checkpoints` / `train.keep_last_deployments` 自动清理。详见 [RLToken 实现说明](docs/rltoken_implementation.md)、[残差 TD3 配方](docs/rltoken_td3_recipe.md) 与 [资源与轮转管理](docs/rltoken_resource_management.md)。
@@ -87,16 +87,16 @@
 
 ## ✨ 能力矩阵
 
-图例说明：✅ `dev` 已支持 · 🧩 扩展接口就绪 · 🚧 设计阶段（`docs/wm/`） · 📅 路线图规划 · ➖ 不适用
+图例说明：✅ `main` 已支持 · 🧩 扩展接口就绪 · 🚧 设计阶段（`docs/wm/`） · 📅 路线图规划 · ➖ 不适用
 
 ### 1. 模型 × 训练范式支持矩阵
 
 | 模型家族 | 公开状态 / 动作维度 | 行为克隆（BC） | 长时序记忆（Memory） | 离线 RL（`RECAP / ACP`） | 残差 / 在线 RL（`RLToken`） | 训练期 RTC（`TTAC`） | 当前状态 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **[Pi0.5](docs/pi05_training.md)** (`Pi05Model` / `Pi05RLTokenModel`) | 独立可配（默认 `32D`，如 [34D 配方](examples/recipes/pi05_kbd_pick_0916_full34.yaml)） | [✅](examples/configs/train/pi05.yaml) | [✅](examples/configs/train/pi05_memory.yaml) | [✅](examples/configs/train/pi05_recap.yaml) | [✅ 第一阶段](examples/configs/rltoken/stage1_pi05.yaml) · [✅ TD3](examples/configs/rltoken/td3_online.yaml) | [✅](examples/configs/train/pi05_rtc.yaml) | `v1.0+` (`dev`) |
-| **[Pi0](docs/pi0_training.md)** (`Pi0Model`) | `1–32D`（内部宽度固定 `32D`） | [✅](examples/configs/train/pi0.yaml) | [✅](examples/configs/train/pi0_memory.yaml) | [✅](examples/configs/train/pi0_recap.yaml) | ➖ | [✅](examples/configs/train/pi0_rtc.yaml) | `v1.0+` (`dev`) |
-| **[GR00T-N1.7](docs/groot.md)** (`GrootModel`) | `1–132D`（多本体投影器） | [✅](examples/configs/train/groot.yaml) | [✅](examples/configs/train/groot_memory.yaml) | [✅](examples/configs/train/groot_recap.yaml) | 🧩 (`encode_features`) | ➖ *(推理 `blend` ✅)* | `dev` |
-| **[Fusion Value](docs/recap/README.md)** (`modules/value`) | 图像 + 语言 + 状态 | ➖ | ➖ | [✅](docs/recap/README.md) *(价值评估与标注)* | ➖ | ➖ | `v1.0+` (`dev`) |
+| **[Pi0.5](docs/pi05_training.md)** (`Pi05Model` / `Pi05RLTokenModel`) | 独立可配（默认 `32D`，如 [34D 配方](examples/recipes/pi05_kbd_pick_0916_full34.yaml)） | [✅](examples/configs/train/pi05.yaml) | [✅](examples/configs/train/pi05_memory.yaml) | [✅](examples/configs/train/pi05_recap.yaml) | [✅ 第一阶段](examples/configs/rltoken/stage1_pi05.yaml) · [✅ TD3](examples/configs/rltoken/td3_online.yaml) | [✅](examples/configs/train/pi05_rtc.yaml) | `v1.0+` (`main`) |
+| **[Pi0](docs/pi0_training.md)** (`Pi0Model`) | `1–32D`（内部宽度固定 `32D`） | [✅](examples/configs/train/pi0.yaml) | [✅](examples/configs/train/pi0_memory.yaml) | [✅](examples/configs/train/pi0_recap.yaml) | ➖ | [✅](examples/configs/train/pi0_rtc.yaml) | `v1.0+` (`main`) |
+| **[GR00T-N1.7](docs/groot.md)** (`GrootModel`) | `1–132D`（多本体投影器） | [✅](examples/configs/train/groot.yaml) | [✅](examples/configs/train/groot_memory.yaml) | [✅](examples/configs/train/groot_recap.yaml) | 🧩 (`encode_features`) | ➖ *(推理 `blend` ✅)* | `v1.0+` (`main`) |
+| **[Fusion Value](docs/recap/README.md)** (`modules/value`) | 图像 + 语言 + 状态 | ➖ | ➖ | [✅](docs/recap/README.md) *(价值评估与标注)* | ➖ | ➖ | `v1.0+` (`main`) |
 | **[Wan2.2](docs/wm/README.md)** (`TI2V-5B` / `I2V-A14B`) | 视频 `RGB[B,T,H,W,3]` | 🚧 *(流匹配生成设计)* | ➖ | ➖ | ➖ | ➖ | [设计阶段](docs/wm/README.md) |
 | **Embodied WAM** | 视频 + 状态 + 动作 | 📅 | 📅 | 📅 | 📅 | 📅 | 路线图 |
 
@@ -134,7 +134,7 @@
 | **ATOM W 0759（18D）** | [`atom18` 布局契约](examples/real_robot/shared/layouts/atom18.json)（`18D`） | `Pi0.5` | 哈希锁定 SDK/URDF/增益表、接管前实时核对 PC1 关节限位与标定、支持 `hold`/`policy` 头部模式 | [`atom_w_0759`](examples/real_robot/atom_w_0759/README.md) |
 | **ATOM DH（24D）** | `24D` 上肢/灵巧手字段规范 | 协议规范已定义 | 与 18D 严格隔离（禁止静默补零或截断） | [`atom_dh_24d.md`](docs/robots/atom_dh_24d.md) |
 
-> **验证范围说明**：上表标为 ✅ 的 `dev` 分支能力均由 CI 快速 CPU 单元/契约测试与 Wheel 隔离打包测试覆盖；多卡 FSDP2 扩展效率、CUDA Graph 加速比、RLinf/Ray 三角色实机调度、B300 SDPA 自动回退与真机任务成功率需在目标 GPU / 机器人硬件上验证。**WM（`Wan2.2`）** 当前为 [`docs/wm/`](docs/wm/README.md) 下的架构与伪代码设计草案，尚未包含可运行 CLI。
+> **验证范围说明**：上表标为 ✅ 的 `main` 分支能力均由 CI 快速 CPU 单元/契约测试与 Wheel 隔离打包测试覆盖；多卡 FSDP2 扩展效率、CUDA Graph 加速比、RLinf/Ray 三角色实机调度、B300 SDPA 自动回退与真机任务成功率需在目标 GPU / 机器人硬件上验证。**WM（`Wan2.2`）** 当前为 [`docs/wm/`](docs/wm/README.md) 下的架构与伪代码设计草案，尚未包含可运行 CLI。
 
 ---
 
@@ -143,7 +143,7 @@
 推荐按模型家族（`pi05`、`pi0` 或 `groot`）创建隔离虚拟环境，避免不同模型间的 `transformers` 版本冲突：
 
 ```bash
-git clone https://github.com/dobotwam/dobot-nexus.git
+git clone https://github.com/embodied-dobot/dobot-nexus.git
 cd dobot-nexus
 
 # 创建独立的 Pi0.5 虚拟环境（同时安装 HTTP serve 与 WebSocket 服务依赖）
@@ -314,7 +314,7 @@ python scripts/check_wheel.py
   <img src="docs/assets/capability-map.png" alt="Dobot Nexus 能力与演进路线图" width="96%">
 </p>
 
-- **`dev` 已交付能力（`v1.0+`）**：`Pi0.5`、`Pi0` 与 `GR00T-N1.7`（`BC` / `Memory` / `RECAP`）全栈训推、`Pi0.5 RLToken`（第一阶段 Token + `rlt_td3_residual_v1` + `runtime/ray` + `O(1)` 环形 Replay + 密封硬链接权重轮转）、VLA 通用 `RTC`（`TTAC` / $\Pi\text{GDM}$ / `AsyncPolicySession` / CUDA Graph）、B300 SDPA 自动回退，以及双臂 14D 与 ATOM 18D 真机运行时。
+- **`main` 已交付能力（`v1.0+`）**：`Pi0.5`、`Pi0` 与 `GR00T-N1.7`（`BC` / `Memory` / `RECAP`）全栈训推、`Pi0.5 RLToken`（第一阶段 Token + `rlt_td3_residual_v1` + `runtime/ray` + `O(1)` 环形 Replay + 密封硬链接权重轮转）、VLA 通用 `RTC`（`TTAC` / $\Pi\text{GDM}$ / `AsyncPolicySession` / CUDA Graph）、B300 SDPA 自动回退，以及双臂 14D 与 ATOM 18D 真机运行时。
 - **近期 VLA 与 RL 完善项**：为 Pi0 补齐可配置的 `zscore`/`quantile` 状态-动作归一化，推进 `RLToken` Learner 预取与有界异步接收队列（[`TODO.md`](TODO.md)），以及 18 维原始逐帧采集数据的正式转换入口。
 - **下一里程碑 —— WM 与 WAM**：落地 WM 公共契约与 `Wan2.2`（`TI2V-5B` / `I2V-A14B`）训推管线，接入动作条件具身动力学预测，迈向统一**世界-动作模型（WAM）**平台。
 
