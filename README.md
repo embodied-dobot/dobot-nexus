@@ -1,7 +1,7 @@
 # Dobot Nexus
 
 <p align="center">
-  <strong>An Open, Modular Embodied AI Infrastructure — Multi-Paradigm VLA Today · World Models (WM) in Design · World-Action Models (WAM) on the Roadmap</strong>
+  <strong>An Open, Modular PyTorch-Native Embodied AI Training &amp; Inference Platform — Unifying VLA, World/World-Action Models (WM/WAM), and Robot Use Agents (RUA) from Large-Scale Training and RL to Real-Robot Deployment</strong>
 </p>
 
 <p align="center">
@@ -49,7 +49,7 @@
 
 ## 📝 Introduction
 
-🍲 **Dobot Nexus** is a contract-driven, PyTorch-native embodied AI training, inference, and deployment framework. It supports **Vision-Language-Action (VLA)** foundation models across **Behavior Cloning (BC)**, **Long-Horizon History Memory**, **Offline RL / Advantage-Conditioned Policies (RECAP / ACP)**, **Residual & Online RL (`RLToken`)**, **Real-Time Chunking (RTC)**, and **Real-Robot Deployment**, while establishing the shared platform foundation to expand into **World Models (WM)** and **World-Action Models (WAM)**.
+🍲 **Dobot Nexus** is an open, modular, contract-driven, PyTorch-native embodied AI training, inference, and deployment platform — unifying **Vision-Language-Action (VLA)** foundation models, **World / World-Action Models (WM/WAM)**, and **Robot Use Agents (RUA)** from large-scale training and RL to real-robot deployment. Today on `main`, it delivers end-to-end VLA capabilities across **Behavior Cloning (BC)**, **Long-Horizon History Memory**, **Offline RL / Advantage-Conditioned Policies (RECAP / ACP)**, **Residual & Online RL (`RLToken`)**, **Real-Time Chunking (RTC)**, and **Real-Robot Deployment**, while establishing the shared platform foundation to expand into **WM/WAM** and autonomous **RUA** workflows.
 
 🍔 Instead of coupling training loops, inference servers, and robot hardware to a single monolithic model repository, Dobot Nexus strictly separates stable platform contracts (`core/`, `training/`, `inference/`, `runtime/`) and shared data utilities (`data/`) from isolated model-owned operators (`models/pi05/`, `models/pi0/`, `models/groot/`), algorithm workflows (`algorithms/recap/`, `algorithms/rltoken/`), and reusable neural/serving modules (`modules/rtc/`, `modules/memory/`, `modules/value/`, `modules/serving/`). Every policy run exports portable **Schema v2 Artifacts** so offline evaluation, HTTP/WebSocket serving, and closed-loop robot execution restore the exact model target, dimensions, data codecs, and pinned assets.
 
@@ -67,9 +67,9 @@
 
 ## 🎉 News
 
-- 🔥 **2026.12.01**: Landed **Native GR00T-N1.7 Full Stack (`BC` / `Memory` / `RECAP`)** on `dev`! Includes Qwen3-VL layer truncation, multi-embodiment projectors (`1–132D`), zero-initialized FrameSample DiT modulation with single-pass history KV caching, single-pass dual-condition RECAP VLM encoding, CPU meta-tensor checkpoint materialization (tied-weight deduplication & sharded `safetensors` streaming), and Blackwell B300 (`sm_103`, `head_dim=72`) cuDNN SDPA auto-probe fallback. See the [GR00T Guide](docs/groot.md) and [configs](examples/configs/train/groot.yaml).
-- 🔥 **2026.12.01**: Landed **VLA-Wide Real-Time Chunking (`RTC`) for Training & Inference** on `dev`! Provides model-agnostic **Training-Time Action Conditioning (TTAC)** with global valid-token masked gradient scaling, **$\Pi\text{GDM}$ guided denoising**, universal soft-mask chunk blending, background **`AsyncPolicySession`** prefetching with P95 latency-adaptive delay estimation, and single-graph dynamic-delay **CUDA Graph** replay on `Pi0.5` & `Pi0`. See the [VLA RTC Guide](docs/rtc.md).
-- 🔥 **2026.11.30**: Landed **Pi0.5 `RLToken` Residual/Online RL, Decoupled `runtime/ray` Backend, Replay Acceleration & Hardlink Weight Retention** on `dev`!
+- 🔥 **2026.12.01**: Landed **Native GR00T-N1.7 Full Stack (`BC` / `Memory` / `RECAP`)** on `main`! Includes Qwen3-VL layer truncation, multi-embodiment projectors (`1–132D`), zero-initialized FrameSample DiT modulation with single-pass history KV caching, single-pass dual-condition RECAP VLM encoding, CPU meta-tensor checkpoint materialization (tied-weight deduplication & sharded `safetensors` streaming), and Blackwell B300 (`sm_103`, `head_dim=72`) cuDNN SDPA auto-probe fallback. See the [GR00T Guide](docs/groot.md) and [configs](examples/configs/train/groot.yaml).
+- 🔥 **2026.12.01**: Landed **VLA-Wide Real-Time Chunking (`RTC`) for Training & Inference** on `main`! Provides model-agnostic **Training-Time Action Conditioning (TTAC)** with global valid-token masked gradient scaling, **$\Pi\text{GDM}$ guided denoising**, universal soft-mask chunk blending, background **`AsyncPolicySession`** prefetching with P95 latency-adaptive delay estimation, and single-graph dynamic-delay **CUDA Graph** replay on `Pi0.5` & `Pi0`. See the [VLA RTC Guide](docs/rtc.md).
+- 🔥 **2026.11.30**: Landed **Pi0.5 `RLToken` Residual/Online RL, Decoupled `runtime/ray` Backend, Replay Acceleration & Hardlink Weight Retention** on `main`!
   - **Multi-Stage Residual & Online RL**: Stage 1 bottleneck token reconstruction (`Pi05RLTokenModel`), Stage 2 `rlt_td3_residual_v1` (pre-clip bounded residual Actor, Twin-Q Critics, known-success behavior anchor, offline feature caching + joint prewarm, online 3-role `Env`–`Rollout`–`Learner` loop & vectorized sim), and composed `RLTokenPolicy` serving across Offline CLI, HTTP, and Dual-Arm 14D OpenPI WebSocket.
   - **Runtime & Replay Performance Optimization**: Decoupled online RL roles into `runtime/` (`local/` in-process + lazy-loaded `ray/` RLinf backend with independent durable/weight ACK channels), upgraded replay with **`O(1)` `_IndexedRing` views** (`uniform` & `demo_joint_50`), read-only view sampling, single-pass `residual_batch()` collation, and verified LeRobot v2.1 Parquet episode bounds.
   - **Weight & Storage Retention Optimization**: Run-level `SHA-256`-sealed `rltoken/features` stripping training-only `token_decoder.*` (**-453 MB/bundle**), zero-copy POSIX **hardlink** deployment reuse across steps, Actor-only live export, and pointer-first locked retention (`train.keep_last_checkpoints` / `train.keep_last_deployments`). See [RLToken Implementation](docs/rltoken_implementation.md), [TD3 Recipe](docs/rltoken_td3_recipe.md), and [Resource Management](docs/rltoken_resource_management.md).
@@ -87,16 +87,16 @@
 
 ## ✨ Capability Matrix
 
-Legend: ✅ Supported on `dev` · 🧩 Feature hooks ready · 🚧 In Design (`docs/wm/`) · 📅 Roadmap · ➖ N/A
+Legend: ✅ Supported on `main` · 🧩 Feature hooks ready · 🚧 In Design (`docs/wm/`) · 📅 Roadmap · ➖ N/A
 
 ### 1. Model × Training Paradigm Matrix
 
 | Model Family | Public State / Action Dim | Behavior Cloning (BC) | Long-Horizon Memory | Offline RL (`RECAP / ACP`) | Residual / Online RL (`RLToken`) | Train-Time RTC (`TTAC`) | Status |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **[Pi0.5](docs/pi05_training.md)** (`Pi05Model` / `Pi05RLTokenModel`) | Configurable (default `32D`, e.g. [34D](examples/recipes/pi05_kbd_pick_0916_full34.yaml)) | [✅](examples/configs/train/pi05.yaml) | [✅](examples/configs/train/pi05_memory.yaml) | [✅](examples/configs/train/pi05_recap.yaml) | [✅ Stage 1](examples/configs/rltoken/stage1_pi05.yaml) · [✅ TD3](examples/configs/rltoken/td3_online.yaml) | [✅](examples/configs/train/pi05_rtc.yaml) | `v1.0+` (`dev`) |
-| **[Pi0](docs/pi0_training.md)** (`Pi0Model`) | `1–32D` (fixed `32D` internal width) | [✅](examples/configs/train/pi0.yaml) | [✅](examples/configs/train/pi0_memory.yaml) | [✅](examples/configs/train/pi0_recap.yaml) | ➖ | [✅](examples/configs/train/pi0_rtc.yaml) | `v1.0+` (`dev`) |
-| **[GR00T-N1.7](docs/groot.md)** (`GrootModel`) | `1–132D` (multi-embodiment projectors) | [✅](examples/configs/train/groot.yaml) | [✅](examples/configs/train/groot_memory.yaml) | [✅](examples/configs/train/groot_recap.yaml) | 🧩 (`encode_features`) | ➖ *(Infer `blend` ✅)* | `dev` |
-| **[Fusion Value](docs/recap/README.md)** (`modules/value`) | Image + Lang + State | ➖ | ➖ | [✅](docs/recap/README.md) *(Critic & Labeling)* | ➖ | ➖ | `v1.0+` (`dev`) |
+| **[Pi0.5](docs/pi05_training.md)** (`Pi05Model` / `Pi05RLTokenModel`) | Configurable (default `32D`, e.g. [34D](examples/recipes/pi05_kbd_pick_0916_full34.yaml)) | [✅](examples/configs/train/pi05.yaml) | [✅](examples/configs/train/pi05_memory.yaml) | [✅](examples/configs/train/pi05_recap.yaml) | [✅ Stage 1](examples/configs/rltoken/stage1_pi05.yaml) · [✅ TD3](examples/configs/rltoken/td3_online.yaml) | [✅](examples/configs/train/pi05_rtc.yaml) | `v1.0+` (`main`) |
+| **[Pi0](docs/pi0_training.md)** (`Pi0Model`) | `1–32D` (fixed `32D` internal width) | [✅](examples/configs/train/pi0.yaml) | [✅](examples/configs/train/pi0_memory.yaml) | [✅](examples/configs/train/pi0_recap.yaml) | ➖ | [✅](examples/configs/train/pi0_rtc.yaml) | `v1.0+` (`main`) |
+| **[GR00T-N1.7](docs/groot.md)** (`GrootModel`) | `1–132D` (multi-embodiment projectors) | [✅](examples/configs/train/groot.yaml) | [✅](examples/configs/train/groot_memory.yaml) | [✅](examples/configs/train/groot_recap.yaml) | 🧩 (`encode_features`) | ➖ *(Infer `blend` ✅)* | `v1.0+` (`main`) |
+| **[Fusion Value](docs/recap/README.md)** (`modules/value`) | Image + Lang + State | ➖ | ➖ | [✅](docs/recap/README.md) *(Critic & Labeling)* | ➖ | ➖ | `v1.0+` (`main`) |
 | **[Wan2.2](docs/wm/README.md)** (`TI2V-5B` / `I2V-A14B`) | Video `RGB[B,T,H,W,3]` | 🚧 *(Flow Matching)* | ➖ | ➖ | ➖ | ➖ | [In Design](docs/wm/README.md) |
 | **Embodied WAM** | Video + State + Action | 📅 | 📅 | 📅 | 📅 | 📅 | Roadmap |
 
@@ -134,7 +134,7 @@ Legend: ✅ Supported on `dev` · 🧩 Feature hooks ready · 🚧 In Design (`d
 | **ATOM W 0759 (18D)** | [`atom18` layout](examples/real_robot/shared/layouts/atom18.json) (`18D`) | `Pi0.5` | Digest-pinned SDK/URDF/gains, live PC1 joint limits & calibration check before control, `hold`/`policy` head mode | [`atom_w_0759`](examples/real_robot/atom_w_0759/README.md) |
 | **ATOM DH (24D)** | `24D` upper-body / hand contract | Spec defined | Strict dimension isolation from 18D (no silent zero-padding or truncation) | [`atom_dh_24d.md`](docs/robots/atom_dh_24d.md) |
 
-> **Verification scope**: All `dev` VLA rows above are covered by fast CPU unit/contract tests and wheel packaging checks in CI. Multi-GPU FSDP2 scaling, CUDA Graph speedups, live RLinf/Ray 3-role execution, B300 SDPA fallbacks, and real-robot task success rates require verification on target GPU/robot hardware. **WM (`Wan2.2`)** currently provides design specifications under [`docs/wm/`](docs/wm/README.md) with no runnable CLI yet.
+> **Verification scope**: All `main` VLA rows above are covered by fast CPU unit/contract tests and wheel packaging checks in CI. Multi-GPU FSDP2 scaling, CUDA Graph speedups, live RLinf/Ray 3-role execution, B300 SDPA fallbacks, and real-robot task success rates require verification on target GPU/robot hardware. **WM (`Wan2.2`)** currently provides design specifications under [`docs/wm/`](docs/wm/README.md) with no runnable CLI yet.
 
 ---
 
@@ -143,7 +143,7 @@ Legend: ✅ Supported on `dev` · 🧩 Feature hooks ready · 🚧 In Design (`d
 Create an isolated virtual environment for your target model family (`pi05`, `pi0`, or `groot`):
 
 ```bash
-git clone https://github.com/dobotwam/dobot-nexus.git
+git clone https://github.com/embodied-dobot/dobot-nexus.git
 cd dobot-nexus
 
 # Create an isolated Pi0.5 environment (with HTTP serve + WebSocket extras)
@@ -314,7 +314,7 @@ python scripts/check_wheel.py
   <img src="docs/assets/capability-map.png" alt="Dobot Nexus Capability and Evolution Roadmap" width="96%">
 </p>
 
-- **Delivered on `dev` (`v1.0+`)**: `Pi0.5`, `Pi0`, and `GR00T-N1.7` (`BC` / `Memory` / `RECAP`), `Pi0.5 RLToken` (`Stage 1` + `rlt_td3_residual_v1` + `runtime/ray` + `O(1)` ring replay + sealed hardlink weight retention), VLA-wide `RTC` (`TTAC` / $\Pi\text{GDM}$ / `AsyncPolicySession` / CUDA Graph), B300 SDPA auto-fallback, and Dual-Arm 14D & ATOM 18D real-robot runtimes.
+- **Delivered on `main` (`v1.0+`)**: `Pi0.5`, `Pi0`, and `GR00T-N1.7` (`BC` / `Memory` / `RECAP`), `Pi0.5 RLToken` (`Stage 1` + `rlt_td3_residual_v1` + `runtime/ray` + `O(1)` ring replay + sealed hardlink weight retention), VLA-wide `RTC` (`TTAC` / $\Pi\text{GDM}$ / `AsyncPolicySession` / CUDA Graph), B300 SDPA auto-fallback, and Dual-Arm 14D & ATOM 18D real-robot runtimes.
 - **Near-Term VLA & RL Enhancements**: Complete configurable `zscore`/`quantile` state-action normalization for Pi0, Learner prefetching / bounded async receive queues in `RLToken` ([`TODO.md`](TODO.md)), and formal converter support for raw 18D frame-wise collection data.
 - **Next Milestone — WM & WAM**: Land core WM contracts and `Wan2.2` (`TI2V-5B` / `I2V-A14B`) training/generation pipelines, followed by action-conditioned embodied dynamics toward unified World-Action Models (WAM).
 
