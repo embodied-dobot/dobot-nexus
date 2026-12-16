@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from urllib.parse import quote
+
+
+class InputError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def job_id() -> str:
+    value = os.environ.get("NEXUS_JOB_ID", "")
+    if not value.strip() or len(quote(value, safe="")) > 240 or any(ord(char) < 32 for char in value):
+        raise InputError("INVALID_JOB_ID", "Set NEXUS_JOB_ID to a nonempty business ID")
+    return value
+
+
+def resolve(raw: str) -> dict:
+    try:
+        params = json.loads(raw)
+    except ValueError as exc:
+        raise InputError("INVALID_PARAMS_JSON", str(exc)) from exc
+    if not isinstance(params, dict):
+        raise InputError("INVALID_PARAMS_JSON", "Expected a JSON object")
+    allowed = {"dataset_path", "batch_size", "num_workers", "max_steps", "save_every", "grad_accum_steps", "lr", "resume_from", "dry_run"}
+    unknown = params.keys() - allowed
+    if unknown:
+        raise InputError("PARAM_NOT_OVERRIDABLE", ", ".join(sorted(unknown)))
+    path = params.get("dataset_path")
+    if not isinstance(path, str) or not path or "\x00" in path or not Path(path).is_absolute():
+        raise InputError("INVALID_PARAMETER", "dataset_path must be an absolute container path")
+    dataset = Path(path).resolve()
+    if not (dataset / "meta" / "info.json").is_file():
+        raise InputError("DATASET_NOT_FOUND", str(dataset))
+    params["source_dataset_path"] = str(dataset)
+    for key, minimum in (("batch_size", 1), ("num_workers", 0), ("max_steps", 1), ("save_every", 1), ("grad_accum_steps", 1)):
+        if key in params and (type(params[key]) is not int or params[key] < minimum):
+            raise InputError("INVALID_PARAMETER", f"{key} must be an integer >= {minimum}")
+    if "lr" in params and (type(params["lr"]) not in (int, float) or params["lr"] <= 0):
+        raise InputError("INVALID_PARAMETER", "lr must be > 0")
+    if type(params.get("dry_run", False)) is not bool:
+        raise InputError("INVALID_PARAMETER", "dry_run must be boolean")
+    resume = params.get("resume_from")
+    if resume is not None:
+        path = Path(resume)
+        if not path.is_absolute() or not path.is_dir():
+            raise InputError("CHECKPOINT_NOT_FOUND", str(resume))
+        params["resume_from"] = str(path.resolve())
+    return {"dry_run": False, **params}
